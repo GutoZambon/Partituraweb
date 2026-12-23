@@ -1,0 +1,58 @@
+# PartiturasWeb na VM ARM da Oracle Cloud (Always Free).
+# Uso: cp .env.example .env (ajuste DOMAIN), depois:
+#   docker compose pull && docker compose up -d
+services:
+  app:
+    # Imagem multi-arquitetura publicada pelo GitHub Actions a cada
+    # push na main (ver .github/workflows/docker.yml). Na VM ARM o
+    # Docker baixa automaticamente a variante linux/arm64.
+    image: ghcr.io/gutozambon/partituraweb:latest
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      NODE_ENV: production
+    # Audiveris (-Xmx2G) + MuseScore + music21: teto folgado dentro
+    # dos 12 GB da VM, sem deixar um PDF patológico derrubar a máquina.
+    mem_limit: 8g
+    cpus: 2.0
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      # Sem DOMAIN no .env, serve HTTP puro na porta 80 pelo IP.
+      # Com DOMAIN=seu.dominio (DNS apontando pra VM), o Caddy emite
+      # certificado Let's Encrypt e redireciona HTTP -> HTTPS sozinho.
+      DOMAIN: ${DOMAIN:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

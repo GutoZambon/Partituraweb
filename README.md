@@ -42,11 +42,20 @@ npm test           # testes do processador Python
 npm run build      # build de produção em dist/
 ```
 
+## Publicar grátis (Oracle Cloud Always Free)
+
+A imagem Docker é multi-arquitetura (amd64 + arm64): o Audiveris é
+compilado da fonte oficial (o instalador Linux só existe para x86_64)
+e roda na VM ARM gratuita da Oracle com JRE 25. Cada push na `main`
+publica `ghcr.io/gutozambon/partituraweb:latest` pelo GitHub Actions.
+Passo a passo completo em [`deploy/oracle/README.md`](deploy/oracle/README.md):
+VM Ampere A1 (2 OCPU/12 GB) + Docker Compose + Caddy com HTTPS
+automático.
+
 ## Publicar (Cloud Run + Firebase Hosting)
 
-A imagem Docker já traz Node, Python/music21, Audiveris e MuseScore.
-O `firebase.json` aponta o Hosting para o serviço Cloud Run
-`partituraweb` em `southamerica-east1`.
+Alternativa paga conforme o uso. O `firebase.json` aponta o Hosting
+para o serviço Cloud Run `partituraweb` em `southamerica-east1`.
 
 ```bash
 # 1. Build e deploy do serviço
