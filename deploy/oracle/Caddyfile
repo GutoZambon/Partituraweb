@@ -1,0 +1,15 @@
+{$DOMAIN} {
+	# O processamento (OMR + renderização) pode levar minutos num PDF;
+	# sem timeout curto no proxy pra não cortar a resposta no meio.
+	reverse_proxy app:8080 {
+		transport http {
+			read_timeout 10m
+			write_timeout 10m
+		}
+	}
+	# Upload de partitura: o app aceita até 25 MB (base64 no JSON).
+	request_body {
+		max_size 40MB
+	}
+	encode gzip
+}

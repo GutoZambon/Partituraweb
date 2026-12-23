@@ -1,217 +1,209 @@
-import React, { useState, useRef } from 'react';
-import { InstrumentType, ScoreItem } from './types/music';
-import { ScoreViewer } from './components/ScoreViewer';
+import React, { Suspense, lazy, useRef, useState } from 'react';
+import { INSTRUMENTOS, InstrumentType, ScoreItem } from './types/music';
 import { extractMusicXml } from './utils/musicLogic';
-import { PDFDocument } from 'pdf-lib';
-import { 
-  Music2, 
-  FileUp, 
-  Loader2, 
-  Download, 
-  RotateCcw, 
-  AlertCircle, 
-  CheckCircle2, 
-  RefreshCw, 
-  ChevronDown, 
-  ChevronUp 
+import {
+  Music2,
+  FileUp,
+  Loader2,
+  Download,
+  RotateCcw,
+  AlertCircle,
+  CheckCircle2,
+  Info,
 } from 'lucide-react';
 
-interface RetryState {
-  currentAttempt: number;
-  maxAttempts: number;
-  errors: string[];
+// OSMD é pesado: só carrega quando há partitura para pré-visualizar.
+const ScoreViewer = lazy(() =>
+  import('./components/ScoreViewer').then((m) => ({ default: m.ScoreViewer })),
+);
+
+const EXTENSOES_ACEITAS = ['pdf', 'xml', 'mxl', 'musicxml', 'mscz', 'mscx'];
+const TAMANHO_MAX_MB = 25;
+const MAX_TENTATIVAS = 3;
+
+const DESCRICOES: Partial<Record<InstrumentType, string>> = {
+  'Criar Baixos':
+    'Gera a parte de tuba (baixo de condução tônica/quinta) a partir das cifras da partitura, já com nome da nota e posição dos pistos.',
+  'Apenas Notas': 'Só o nome das notas em português, sem dedilhado.',
+  'Apenas Formatação': 'Só reformata para A4 e Kindle, sem anotações.',
+};
+
+function baixarZip(base64Data: string, fileName: string) {
+  const bytes = Uint8Array.from(atob(base64Data), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function lerBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  let binario = '';
+  const bytes = new Uint8Array(buffer);
+  const bloco = 0x8000;
+  for (let i = 0; i < bytes.length; i += bloco) {
+    binario += String.fromCharCode(...bytes.subarray(i, i + bloco));
+  }
+  return btoa(binario);
 }
 
 export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // Estados do fluxo
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [instrument, setInstrument] = useState<InstrumentType>('Trompete');
   const [isProcessing, setIsProcessing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [retryInfo, setRetryInfo] = useState<RetryState | null>(null);
-  const [showErrorHistory, setShowErrorHistory] = useState(false);
-
-  // Resultado
   const [processedScore, setProcessedScore] = useState<ScoreItem | null>(null);
 
-  const instrumentsList: InstrumentType[] = [
-    'Trompete',
-    'Trombone',
-    'Tuba',
-    'Bombardino',
-    'Apenas Notas',
-    'Apenas Formatação',
-  ];
+  const limparInput = () => {
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
 
-  // 1. Seleção e validação do arquivo no navegador
   const handleFileSelect = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setErrorMessage(null);
 
-    const fileList = Array.from(files);
-
-    // Trava de 1 arquivo por vez
-    if (fileList.length > 1) {
-      setErrorMessage('Operação bloqueada: envie apenas 1 arquivo por vez.');
-      if (fileInputRef.current) fileInputRef.current.value = '';
+    if (files.length > 1) {
+      setErrorMessage('Envie apenas 1 arquivo por vez.');
+      limparInput();
       return;
     }
-
-    const file = fileList[0];
-    const ext = file.name.split('.').pop()?.toLowerCase();
-
-    // Trava de no máximo 2 páginas para PDFs
+    const file = files[0];
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+    if (!EXTENSOES_ACEITAS.includes(ext)) {
+      setErrorMessage(
+        `Formato não aceito: .${ext}. Envie PDF, MusicXML (.xml/.mxl) ou MuseScore (.mscz).`,
+      );
+      limparInput();
+      return;
+    }
+    if (file.size > TAMANHO_MAX_MB * 1024 * 1024) {
+      setErrorMessage(`Arquivo muito grande (máx. ${TAMANHO_MAX_MB} MB).`);
+      limparInput();
+      return;
+    }
     if (ext === 'pdf') {
       try {
-        const arrayBuffer = await file.arrayBuffer();
-        const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+        const { PDFDocument } = await import('pdf-lib');
+        const pdfDoc = await PDFDocument.load(await file.arrayBuffer(), {
+          ignoreEncryption: true,
+        });
         const totalPages = pdfDoc.getPageCount();
-
         if (totalPages > 2) {
-          setErrorMessage(`O arquivo possui ${totalPages} páginas. O limite máximo permitido é de 2 páginas.`);
-          if (fileInputRef.current) fileInputRef.current.value = '';
+          setErrorMessage(
+            `O PDF possui ${totalPages} páginas. O limite é de 2 páginas por arquivo.`,
+          );
+          limparInput();
           return;
         }
-      } catch (e: any) {
-        setErrorMessage('Falha ao validar as páginas do PDF.');
+      } catch {
+        setErrorMessage('Não consegui ler esse PDF. Confira se o arquivo não está corrompido.');
+        limparInput();
         return;
       }
     }
-
     setSelectedFile(file);
   };
 
-  // Disparo do download do pacote ZIP
-  const triggerDownload = (base64Data: string, fileName: string) => {
-    const link = document.createElement('a');
-    link.href = `data:application/zip;base64,${base64Data}`;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  // 2 e 3. Processamento com Loop de até 5 tentativas
   const handleProcess = async () => {
-    if (!selectedFile) return;
-
+    if (!selectedFile || isProcessing) return;
     setIsProcessing(true);
     setErrorMessage(null);
-    setRetryInfo(null);
-    setShowErrorHistory(false);
 
-    const ext = selectedFile.name.split('.').pop()?.toLowerCase();
-    let payload: any = {
+    const ext = selectedFile.name.split('.').pop()?.toLowerCase() ?? '';
+    const payload: Record<string, string> = {
       fileName: selectedFile.name,
       instrument,
     };
-
     try {
       if (ext === 'pdf' || ext === 'mscz' || ext === 'mscx') {
-        const base64 = await new Promise<string>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve((reader.result as string).split(',')[1]);
-          reader.readAsDataURL(selectedFile);
-        });
-        payload.fileBase64 = base64;
+        payload.fileBase64 = await lerBase64(selectedFile);
       } else if (ext === 'mxl') {
-        // Descompactação no navegador com JSZip para economizar processamento do servidor
-        const buf = await selectedFile.arrayBuffer();
-        payload.xmlContent = await extractMusicXml(buf);
-      } else if (ext === 'xml' || ext === 'musicxml') {
+        payload.xmlContent = await extractMusicXml(await selectedFile.arrayBuffer());
+      } else {
         payload.xmlContent = await selectedFile.text();
       }
-    } catch (e: any) {
-      setErrorMessage(`Erro ao preparar arquivo: ${e.message}`);
+    } catch (e) {
+      setErrorMessage(`Erro ao preparar o arquivo: ${e instanceof Error ? e.message : e}`);
       setIsProcessing(false);
       return;
     }
 
-    const MAX_RETRIES = 5;
-    const attemptErrors: string[] = [];
-    let success = false;
-
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      setRetryInfo({
-        currentAttempt: attempt,
-        maxAttempts: MAX_RETRIES,
-        errors: [...attemptErrors],
-      });
-
+    // Só repete em falha transitória (rede, 502/503/504 — ex.: cold start
+    // do Cloud Run). Erro de processamento é determinístico: repetir o
+    // mesmo arquivo 5 vezes só gastava minutos de Audiveris à toa.
+    let ultimoErro = '';
+    for (let tentativa = 1; tentativa <= MAX_TENTATIVAS; tentativa++) {
       setStatusMessage(
-        attempt === 1
-          ? `Processando partitura...`
-          : `Tentativa ${attempt} de ${MAX_RETRIES}...`
+        tentativa === 1
+          ? 'Processando partitura...'
+          : `Tentativa ${tentativa} de ${MAX_TENTATIVAS}...`,
       );
-
       try {
         const res = await fetch('/api/process-all', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.details || errData.error || `HTTP ${res.status}`);
+          const transitorio = [502, 503, 504].includes(res.status);
+          ultimoErro = data.details || data.error || `HTTP ${res.status}`;
+          if (transitorio && tentativa < MAX_TENTATIVAS) {
+            await new Promise((r) => setTimeout(r, 2000 * tentativa));
+            continue;
+          }
+          throw new Error(ultimoErro);
+        }
+        if (!data.zipBase64 || !data.processedXml) {
+          throw new Error('O servidor respondeu sem o pacote gerado. Tente de novo.');
         }
 
-        const data = await res.json();
-
-        // 5. Download automático do pacote de 7 arquivos
-        if (data.zipBase64) {
-          triggerDownload(data.zipBase64, data.zipFileName);
-        }
-
-        // 4. Salva para exibir a pré-visualização A4
+        baixarZip(data.zipBase64, data.zipFileName);
         setProcessedScore({
           id: crypto.randomUUID(),
           fileName: selectedFile.name,
-          originalFileType: ext as any,
           instrument,
           xmlContent: data.processedXml,
+          title: data.title,
           detectedKey: data.detectedKey,
+          report: Array.isArray(data.report) ? data.report : [],
           zipBase64: data.zipBase64,
           zipFileName: data.zipFileName,
-          status: 'ready',
         });
-
-        success = true;
-        break;
-
-      } catch (err: any) {
-        const msg = err.message || 'Falha de processamento';
-        attemptErrors.push(`Tentativa ${attempt}: ${msg}`);
-
-        if (attempt < MAX_RETRIES) {
-          setStatusMessage(`Tentativa ${attempt} falhou. Aguardando 2s para tentar novamente...`);
-          await new Promise((r) => setTimeout(r, 2000));
-        } else {
-          setErrorMessage(`Falha após ${MAX_RETRIES} tentativas: ${msg}`);
+        setIsProcessing(false);
+        setStatusMessage(null);
+        return;
+      } catch (err) {
+        ultimoErro = err instanceof Error ? err.message : 'Falha de processamento';
+        const erroDeRede = err instanceof TypeError;
+        if (erroDeRede && tentativa < MAX_TENTATIVAS) {
+          await new Promise((r) => setTimeout(r, 2000 * tentativa));
+          continue;
         }
+        break;
       }
     }
 
-    setRetryInfo((prev) => (prev ? { ...prev, errors: attemptErrors } : null));
+    setErrorMessage(ultimoErro || 'Falha de processamento.');
     setIsProcessing(false);
     setStatusMessage(null);
   };
 
-  // 6. Limpar tudo para nova partitura
   const handleReset = () => {
     setSelectedFile(null);
     setProcessedScore(null);
     setErrorMessage(null);
-    setRetryInfo(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    limparInput();
   };
 
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-stone-900 flex flex-col font-['Plus_Jakarta_Sans',sans-serif]">
-      {/* Header Mobile-First */}
       <header className="border-b border-stone-200 bg-white/95 backdrop-blur-md sticky top-0 z-40">
         <div className="max-w-4xl mx-auto px-4 h-14 sm:h-16 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -222,10 +214,9 @@ export default function App() {
               PartiturasWeb
             </span>
           </div>
-
           {processedScore?.zipBase64 && (
             <button
-              onClick={() => triggerDownload(processedScore.zipBase64!, processedScore.zipFileName!)}
+              onClick={() => baixarZip(processedScore.zipBase64!, processedScore.zipFileName!)}
               className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
@@ -235,7 +226,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Conteúdo Principal */}
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-6 space-y-6">
         {!processedScore ? (
           <div className="bg-white border border-stone-200 rounded-2xl p-5 sm:p-8 shadow-xs space-y-6">
@@ -248,12 +238,10 @@ export default function App() {
               </p>
             </div>
 
-            {/* 1º Seleção de Arquivo */}
             <div className="space-y-2">
               <label className="text-xs font-bold uppercase tracking-wider text-stone-500 block">
-                1. Selecione a Partitura (PDF máx. 2 pág, XML ou MuseScore):
+                1. Selecione a partitura (PDF máx. 2 pág., XML ou MuseScore):
               </label>
-
               <div
                 onClick={() => !isProcessing && fileInputRef.current?.click()}
                 className="border-2 border-dashed border-stone-300 hover:border-indigo-500 rounded-xl p-6 text-center cursor-pointer transition-colors bg-stone-50/50 hover:bg-indigo-50/30"
@@ -270,22 +258,23 @@ export default function App() {
                   {selectedFile ? selectedFile.name : 'Toque para escolher o arquivo'}
                 </span>
                 <span className="text-xs text-stone-500 block mt-0.5">
-                  {selectedFile ? `${(selectedFile.size / 1024).toFixed(1)} KB` : 'PDF (até 2 pág), XML, MXL ou MSCZ'}
+                  {selectedFile
+                    ? `${(selectedFile.size / 1024).toFixed(1)} KB`
+                    : 'PDF (até 2 pág.), XML, MXL ou MSCZ'}
                 </span>
               </div>
             </div>
 
-            {/* 2º Seleção do Modo / Instrumento */}
             <div className="space-y-2">
               <label className="text-xs font-bold uppercase tracking-wider text-stone-500 block">
-                2. Escolha o Instrumento ou Modo:
+                2. Escolha o instrumento ou modo:
               </label>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {instrumentsList.map((inst) => (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {INSTRUMENTOS.map((inst) => (
                   <button
                     key={inst}
                     type="button"
+                    disabled={isProcessing}
                     onClick={() => setInstrument(inst)}
                     className={`py-2.5 px-3 text-xs font-semibold rounded-lg transition-all text-center truncate ${
                       instrument === inst
@@ -297,9 +286,14 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              {DESCRICOES[instrument] && (
+                <p className="text-xs text-stone-500 flex items-start gap-1.5 pt-1">
+                  <Info className="w-3.5 h-3.5 mt-0.5 shrink-0 text-indigo-500" />
+                  <span>{DESCRICOES[instrument]}</span>
+                </p>
+              )}
             </div>
 
-            {/* 3º Botão de Processar */}
             <button
               type="button"
               onClick={handleProcess}
@@ -309,101 +303,86 @@ export default function App() {
               {isProcessing ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Processando...</span>
+                  <span>{statusMessage ?? 'Processando...'}</span>
                 </>
               ) : (
-                <span>Processar e Gerar Pacote</span>
+                <span>Processar e gerar pacote</span>
               )}
             </button>
 
-            {/* Indicador de Tentativas */}
-            {retryInfo && isProcessing && (
-              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-lg text-xs space-y-1 text-indigo-950 text-center">
-                <div className="flex items-center justify-center gap-1.5 font-bold">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600" />
-                  <span>Tentativa {retryInfo.currentAttempt} de {retryInfo.maxAttempts}</span>
-                </div>
-                <p className="text-[11px] text-indigo-700">{statusMessage}</p>
-              </div>
-            )}
-
-            {/* Mensagem de Erro e Histórico de Tentativas */}
             {errorMessage && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 space-y-2">
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold flex items-center gap-1.5">
                     <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
                     Erro no processamento
                   </span>
-                  <button onClick={() => setErrorMessage(null)} className="text-stone-400 hover:text-stone-700">✕</button>
+                  <button
+                    onClick={() => setErrorMessage(null)}
+                    className="text-stone-400 hover:text-stone-700"
+                    aria-label="Fechar erro"
+                  >
+                    ✕
+                  </button>
                 </div>
-                <p className="text-[11px] text-red-800">{errorMessage}</p>
-
-                {retryInfo && retryInfo.errors.length > 0 && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setShowErrorHistory(!showErrorHistory)}
-                      className="text-[11px] text-indigo-700 font-bold hover:underline flex items-center gap-1 pt-1"
-                    >
-                      <span>{showErrorHistory ? 'Ocultar detalhes das tentativas' : 'Ver detalhes das 5 tentativas'}</span>
-                      {showErrorHistory ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                    </button>
-
-                    {showErrorHistory && (
-                      <ul className="mt-2 space-y-1 bg-white p-2 rounded border border-red-100 font-mono text-[10px] text-red-950 max-h-32 overflow-y-auto">
-                        {retryInfo.errors.map((err, idx) => (
-                          <li key={idx}>{err}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
+                <p className="text-[11px] text-red-800 whitespace-pre-wrap">{errorMessage}</p>
               </div>
             )}
           </div>
         ) : (
-          /* 4º, 5º e 6º: Preview A4, Download e Botão Limpar */
           <div className="space-y-4">
             <div className="bg-white border border-stone-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
               <div className="flex items-center gap-2 text-emerald-800 text-xs font-semibold">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>Partitura processada com sucesso!</span>
+                <span>
+                  {processedScore.title
+                    ? `“${processedScore.title}” processada com sucesso!`
+                    : 'Partitura processada com sucesso!'}
+                </span>
               </div>
-
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => triggerDownload(processedScore.zipBase64!, processedScore.zipFileName!)}
+                  onClick={() => baixarZip(processedScore.zipBase64!, processedScore.zipFileName!)}
                   className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-xs flex items-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Baixar Pacote Completo (.ZIP)</span>
+                  <span>Baixar pacote completo (.ZIP)</span>
                 </button>
-
                 <button
                   type="button"
                   onClick={handleReset}
                   className="px-3 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Nova Partitura</span>
+                  <span>Nova partitura</span>
                 </button>
               </div>
             </div>
 
-            {/* Pré-Visualização A4 Padrão */}
-            <div className="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-xs">
-              <ScoreViewer
-                score={processedScore}
-                options={{
-                  addFingerings: instrument !== 'Apenas Formatação' && instrument !== 'Apenas Notas',
-                  addNoteNames: instrument !== 'Apenas Formatação',
-                  addKeyHeader: instrument !== 'Apenas Formatação',
-                  transposeSolToFa: instrument === 'Bombardino' || instrument === 'Trombone',
-                }}
-              />
-            </div>
+            {processedScore.report && processedScore.report.length > 0 && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-900 space-y-1">
+                <p className="font-semibold flex items-center gap-1.5">
+                  <Info className="w-4 h-4 text-amber-600" />
+                  Avisos do processamento
+                </p>
+                <ul className="list-disc list-inside space-y-0.5">
+                  {processedScore.report.map((aviso) => (
+                    <li key={aviso}>{aviso}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <Suspense
+              fallback={
+                <div className="bg-white border border-stone-200 rounded-xl p-12 text-center text-xs text-stone-500">
+                  Carregando pré-visualização...
+                </div>
+              }
+            >
+              <ScoreViewer score={processedScore} />
+            </Suspense>
           </div>
         )}
       </main>
