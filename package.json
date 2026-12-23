@@ -1,37 +1,18 @@
 {
-  "name": "react-example",
-  "private": true,
-  "version": "0.0.0",
-  "type": "module",
-  "scripts": {
-    "dev": "tsx server.ts",
-    "build": "vite build",
-    "preview": "vite preview",
-    "start": "tsx server.ts",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
-  },
   "dependencies": {
-    "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
-    "dotenv": "^17.2.3",
     "express": "^4.21.2",
-    "jspdf": "^2.5.1",
     "jszip": "^3.10.2",
     "lucide-react": "^0.546.0",
-    "motion": "^12.23.24",
     "opensheetmusicdisplay": "^2.2.1",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^6.4.299",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "svg2pdf.js": "^2.2.4",
     "vite": "^8.3.0"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
-    "@types/jszip": "^3.4.1",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -40,5 +21,19 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
-  }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "partituraweb",
+  "private": true,
+  "scripts": {
+    "build": "vite build",
+    "dev": "tsx server.ts",
+    "lint": "tsc --noEmit",
+    "start": "NODE_ENV=production tsx server.ts",
+    "test": "python3 -m unittest discover -s scripts -v"
+  },
+  "type": "module",
+  "version": "1.0.0"
 }

@@ -1,0 +1,12 @@
+.git
+.agents
+.aistudio
+.firebase
+node_modules
+dist
+coverage
+*.log
+.env
+.env.*
+!.env.example
+scripts/__pycache__
